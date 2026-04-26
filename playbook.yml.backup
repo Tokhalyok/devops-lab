@@ -1,0 +1,74 @@
+---
+- name: Deploy custom index.html to nginx container
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    student_name: "Toktar Abdulaziz"
+    container_name: "nginx-devops"
+    html_content: |
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <meta charset="UTF-8">
+        <title>Math App - DevOps Project</title>
+        <style>
+          body { font-family: Arial, sans-serif; text-align: center; padding: 50px; background: #f0f0f0; }
+          h1 { color: #2c3e50; }
+          .info { background: white; padding: 20px; border-radius: 10px; display: inline-block; }
+        </style>
+      </head>
+      <body>
+        <div class="info">
+          <h1>Math App - DevOps Project</h1>
+          <p><strong>Student:</strong> Toktar Abdulaziz</p>
+          <p><strong>Date:</strong> 2026-04-22</p>
+          <p><strong>Stack:</strong> Docker + Terraform + Ansible + Jenkins</p>
+        </div>
+      </body>
+      </html>
+
+  tasks:
+    - name: Check container is running
+      ansible.builtin.command:
+        cmd: docker ps --filter name={{ container_name }} --format "{{ '{{' }}.Names{{ '}}' }}"
+      register: container_check
+      changed_when: false
+
+    - name: Fail if container not running
+      ansible.builtin.fail:
+        msg: "Container {{ container_name }} is not running!"
+      when: container_name not in container_check.stdout
+
+    - name: Copy index.html to temp file
+      ansible.builtin.copy:
+        dest: "/tmp/index.html"
+        content: "{{ html_content }}"
+
+    - name: Copy index.html into container
+      ansible.builtin.command:
+        cmd: docker cp /tmp/index.html {{ container_name }}:/usr/share/nginx/html/index.html
+
+    - name: Reload nginx inside container
+      ansible.builtin.command:
+        cmd: docker exec {{ container_name }} nginx -s reload
+
+    - name: Wait for nginx to be ready
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:8080"
+        status_code: 200
+      register: result
+      retries: 5
+      delay: 2
+      until: result.status == 200
+
+    - name: Verify student name in response
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:8080"
+        return_content: yes
+      register: page
+
+    - name: Show result
+      ansible.builtin.debug:
+        msg: "Deploy successful! Page contains student name: {{ student_name in page.content }}"

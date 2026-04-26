@@ -1,0 +1,192 @@
+# =============================================================
+# playbook.yml — Ansible Playbook для настройки Nginx в Docker
+# + Демонстрация прав пользователей Linux (file модуль)
+# Ansible 2.9+, коллекция community.docker
+# =============================================================
+#
+# ПОЧЕМУ community.docker, а не SSH?
+# Контейнер nginx:latest не имеет SSH-сервера.
+# Модуль community.docker использует Docker API через
+# /var/run/docker.sock — аналог команды docker exec.
+# =============================================================
+
+---
+- name: "DevOps Lab: Настройка Nginx + Права пользователей Linux"
+  hosts: localhost
+  connection: local
+  gather_facts: true
+
+  vars:
+    container_name: "nginx-devops"
+    student_name: "Toktar Abdulaziz"
+    html_tmp_path: "/tmp/index.html"
+
+    # --- Пути для демонстрации прав Linux ---
+    project_dir: "/home/{{ ansible_user_id }}/devops-lab"
+    scripts_dir: "/home/{{ ansible_user_id }}/devops-lab/scripts"
+    logs_dir:    "/home/{{ ansible_user_id }}/devops-lab/logs"
+
+  tasks:
+
+    # ==========================================================
+    # БЛОК 1: ПРАВА ПОЛЬЗОВАТЕЛЕЙ LINUX
+    # Ansible file-модуль — это аналог chmod/chown/mkdir,
+    # но идемпотентный: можно запускать много раз без ошибок.
+    # ==========================================================
+
+    - name: "LINUX ПРАВА | Создать директорию проекта (mode 755)"
+      ansible.builtin.file:
+        path: "{{ project_dir }}"
+        state: directory
+        mode: "0755"          # rwxr-xr-x — владелец всё, остальные читают+запускают
+        owner: "{{ ansible_user_id }}"
+        group: "{{ ansible_user_id }}"
+      # mode 0755 = стандарт для директорий в Linux
+
+    - name: "LINUX ПРАВА | Создать папку для скриптов (mode 750)"
+      ansible.builtin.file:
+        path: "{{ scripts_dir }}"
+        state: directory
+        mode: "0750"          # rwxr-x--- — группа видит, посторонние нет
+        owner: "{{ ansible_user_id }}"
+        group: "{{ ansible_user_id }}"
+
+    - name: "LINUX ПРАВА | Создать папку для логов (mode 700)"
+      ansible.builtin.file:
+        path: "{{ logs_dir }}"
+        state: directory
+        mode: "0700"          # rwx------ — только владелец имеет доступ
+        owner: "{{ ansible_user_id }}"
+        group: "{{ ansible_user_id }}"
+
+    - name: "LINUX ПРАВА | Создать deploy.sh с правами 755 (исполняемый)"
+      ansible.builtin.file:
+        path: "{{ project_dir }}/deploy.sh"
+        state: touch
+        mode: "0755"          # rwxr-xr-x — скрипт должен быть исполняемым
+        owner: "{{ ansible_user_id }}"
+        modification_time: preserve
+        access_time: preserve
+
+    - name: "LINUX ПРАВА | Создать конфиг playbook.yml с правами 644"
+      ansible.builtin.file:
+        path: "{{ project_dir }}/playbook.yml"
+        state: touch
+        mode: "0644"          # rw-r--r-- — стандарт для конфиг-файлов
+        owner: "{{ ansible_user_id }}"
+        modification_time: preserve
+        access_time: preserve
+
+    - name: "LINUX ПРАВА | Создать приватный ключ secret.key с правами 600"
+      ansible.builtin.file:
+        path: "{{ project_dir }}/secret.key"
+        state: touch
+        mode: "0600"          # rw------- — только владелец, никто другой
+        owner: "{{ ansible_user_id }}"
+      # mode 0600 обязателен для SSH-ключей и паролей
+
+    - name: "LINUX ПРАВА | Показать итоговые права файлов"
+      ansible.builtin.command:
+        cmd: "ls -la {{ project_dir }}"
+      register: ls_result
+      changed_when: false
+
+    - name: "LINUX ПРАВА | Вывести права в лог"
+      ansible.builtin.debug:
+        msg: "{{ ls_result.stdout_lines }}"
+
+    # ==========================================================
+    # БЛОК 2: НАСТРОЙКА NGINX В DOCKER
+    # ==========================================================
+
+    - name: "NGINX | Проверить, что контейнер '{{ container_name }}' запущен"
+      community.docker.docker_container_info:
+        name: "{{ container_name }}"
+      register: container_info
+
+    - name: "NGINX | Прервать если контейнер не запущен"
+      ansible.builtin.fail:
+        msg: "Контейнер '{{ container_name }}' не запущен! Сначала запусти Terraform."
+      when: >
+        not container_info.exists or
+        container_info.container.State.Status != 'running'
+
+    - name: "NGINX | Сохранить текущую дату"
+      ansible.builtin.set_fact:
+        current_date: "{{ ansible_date_time.date }}"
+
+    - name: "NGINX | Создать кастомный index.html на хосте"
+      ansible.builtin.copy:
+        dest: "{{ html_tmp_path }}"
+        mode: "0644"          # файл тоже создаётся с правами 644
+        owner: "{{ ansible_user_id }}"
+        content: |
+          <!DOCTYPE html>
+          <html lang="ru">
+          <head>
+            <meta charset="UTF-8">
+            <title>DevOps Lab</title>
+            <style>
+              body { margin:0; font-family: sans-serif; background: #1a1a2e; color: #fff;
+                     display: flex; align-items: center; justify-content: center; min-height: 100vh; }
+              .card { background: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.1);
+                      border-radius: 16px; padding: 48px 64px; text-align: center; max-width: 600px; }
+              .badge { display: inline-block; background: #e94560; font-size: 12px; font-weight: 700;
+                       letter-spacing: 2px; text-transform: uppercase; padding: 6px 16px;
+                       border-radius: 20px; margin-bottom: 24px; }
+              h1 { font-size: 2.2rem; margin-bottom: 8px; }
+              .sub { color: rgba(255,255,255,0.6); margin-bottom: 32px; }
+              .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; text-align: left; }
+              .item { background: rgba(255,255,255,0.05); border-radius: 8px; padding: 16px; }
+              .label { font-size: 11px; letter-spacing: 1px; text-transform: uppercase;
+                       color: #e94560; margin-bottom: 4px; }
+              .value { font-size: 1rem; font-weight: 600; }
+              .tags { margin-top: 28px; display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+              .tag { border: 1px solid rgba(233,69,96,0.5); color: #e94560;
+                     padding: 4px 12px; border-radius: 4px; font-size: 12px; }
+            </style>
+          </head>
+          <body>
+            <div class="card">
+              <div class="badge">DevOps Lab Project</div>
+              <h1>{{ student_name }}</h1>
+              <p class="sub">Учебный DevOps-проект на Ubuntu</p>
+              <div class="grid">
+                <div class="item"><div class="label">Дата деплоя</div><div class="value">{{ current_date }}</div></div>
+                <div class="item"><div class="label">Веб-сервер</div><div class="value">Nginx (Docker)</div></div>
+                <div class="item"><div class="label">Контейнер</div><div class="value">{{ container_name }}</div></div>
+                <div class="item"><div class="label">Статус</div><div class="value" style="color:#4ade80">OK</div></div>
+              </div>
+              <div class="tags">
+                <span class="tag">Terraform</span>
+                <span class="tag">Ansible</span>
+                <span class="tag">Docker</span>
+                <span class="tag">Jenkins</span>
+              </div>
+            </div>
+          </body>
+          </html>
+
+    - name: "NGINX | Скопировать index.html в контейнер через docker cp"
+      ansible.builtin.command:
+        cmd: "docker cp {{ html_tmp_path }} {{ container_name }}:/usr/share/nginx/html/index.html"
+      changed_when: true
+
+    - name: "NGINX | Перезагрузить Nginx (nginx -s reload)"
+      ansible.builtin.command:
+        cmd: "docker exec {{ container_name }} nginx -s reload"
+      changed_when: true
+
+    - name: "NGINX | Проверить доступность страницы HTTP 200"
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:8080"
+        method: GET
+        status_code: 200
+        return_content: true
+      register: page
+
+    - name: "NGINX | Убедиться что имя студента есть на странице"
+      ansible.builtin.assert:
+        that: student_name in page.content
+        success_msg: "Готово! Открой http://127.0.0.1:8080"
+        fail_msg: "Имя '{{ student_name }}' не найдено на странице!"
